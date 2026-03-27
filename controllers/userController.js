@@ -138,3 +138,79 @@ exports.disableUser = async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 };
+
+const xlsx = require("xlsx");
+const crypto = require("crypto");
+const sendEmail = require("../utils/sendEmail");
+const Role = require("../models/Role");
+
+// POST /api/users/import
+exports.importUsers = async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ message: "Vui lòng upload file excel (user.xlsx)" });
+    }
+
+    // Đọc file excel từ buffer
+    const workbook = xlsx.read(req.file.buffer, { type: "buffer" });
+    const sheetName = workbook.SheetNames[0];
+    const sheet = workbook.Sheets[sheetName];
+    const data = xlsx.utils.sheet_to_json(sheet);
+
+    // Tìm role "user"
+    let userRole = await Role.findOne({ name: { $regex: /^user$/i } });
+    if (!userRole) {
+      userRole = new Role({ name: "user", description: "Default user role" });
+      await userRole.save();
+    }
+
+    const importedUsers = [];
+    const errors = [];
+
+    // Duyệt qua từng dòng trong file excel
+    for (const row of data) {
+      const { username, email } = row;
+
+      if (!username || !email) {
+        errors.push({ row, message: "Thiếu username hoặc email" });
+        continue;
+      }
+
+      // Tạo password ngẫu nhiên 16 kí tự
+      const password = crypto.randomBytes(8).toString("hex");
+
+      try {
+        const newUser = new User({
+          username,
+          email,
+          password,
+          role: userRole._id,
+        });
+
+        await newUser.save();
+
+        // Gửi email
+        const message = `Xin chào ${username},\n\nTài khoản của bạn đã được tạo thành công.\nUsername: ${username}\nPassword: ${password}\n\nVui lòng giữ mật khẩu này an toàn.`;
+        
+        await sendEmail({
+          email: email,
+          subject: "Thông tin tạo tài khoản mới",
+          message: message,
+        });
+
+        importedUsers.push(newUser);
+      } catch (err) {
+        errors.push({ row, message: err.message });
+      }
+    }
+
+    res.status(200).json({
+      message: "Import hoàn tất",
+      successful: importedUsers.length,
+      failed: errors.length,
+      errors,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
